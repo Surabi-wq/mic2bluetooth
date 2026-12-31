@@ -76,12 +76,18 @@ class AudioLoopback(private val ctx: Context) {
                 onError("Unsupported audio config")
                 return@Thread
             }
-            val bufSize = max(minIn, minOut) * 2
+
+            // Process short 10 ms PCM frames instead of moving a large buffer
+            // through the record/write loop. Device and Bluetooth codec buffers
+            // still impose their own minimum latency.
+            val frameBytes = max(1, sampleRate / 100) * 2
+            val recordBufferBytes = max(minIn, frameBytes * 3)
+            val trackBufferBytes = max(minOut, frameBytes * 3)
 
             var record: AudioRecord? = null
             var track: AudioTrack? = null
             try {
-                record = AudioRecord(source, sampleRate, inChannel, encoding, bufSize)
+                record = AudioRecord(source, sampleRate, inChannel, encoding, recordBufferBytes)
                 if (record.state != AudioRecord.STATE_INITIALIZED) {
                     onError("AudioRecord init failed")
                     return@Thread
@@ -101,18 +107,38 @@ class AudioLoopback(private val ctx: Context) {
                             .setChannelMask(outChannel)
                             .build()
                     )
-                    .setBufferSizeInBytes(bufSize)
+                    .setBufferSizeInBytes(trackBufferBytes)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
+
+                if (track.state != AudioTrack.STATE_INITIALIZED) {
+                    onError("AudioTrack init failed")
+                    return@Thread
+                }
 
                 record.startRecording()
                 track.play()
 
-                val buf = ByteArray(bufSize)
+                val frame = ByteArray(frameBytes)
                 while (running) {
-                    val n = record.read(buf, 0, buf.size)
+                    val n = record.read(frame, 0, frame.size, AudioRecord.READ_BLOCKING)
                     if (n > 0) {
-                        track.write(buf, 0, n, AudioTrack.WRITE_BLOCKING)
+                        var offset = 0
+                        while (offset < n && running) {
+                            val written = track.write(
+                                frame,
+                                offset,
+                                n - offset,
+                                AudioTrack.WRITE_BLOCKING
+                            )
+                            if (written < 0) {
+                                Log.w(TAG, "AudioTrack.write returned $written")
+                                running = false
+                                break
+                            }
+                            if (written == 0) break
+                            offset += written
+                        }
                     } else if (n < 0) {
                         Log.w(TAG, "AudioRecord.read returned $n")
                         break
