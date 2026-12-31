@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -67,4 +68,4 @@ jobs:
             out/Mic2Bluetooth.apk
             out/Mic2Bluetooth.apk.sha256
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
